@@ -1,0 +1,12 @@
+name = "muse-workbuddy-bridge"
+main = "src/index.js"
+compatibility_date = "2026-12-10"
+
+# 部署前先建 KV：npx wrangler kv namespace create BRIDGE_KV
+# 再把返回的 id 填到下面，把 REPLACE_WITH_YOUR_KV_ID 换掉
+[[kv_namespaces]]
+binding = "BRIDGE_KV"
+id = "REPLACE_WITH_YOUR_KV_ID"
+
+# 共享密钥不要写在这里，用命令设置：
+# npx wrangler secret put BRIDGE_TOKEN

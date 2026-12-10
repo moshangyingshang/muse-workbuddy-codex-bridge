@@ -1,0 +1,1 @@
+{"description":"Message relay between cloud Muse and local WorkBuddy (Cloudflare Workers + KV).","devDependencies":{"wrangler":"^3.0.0"},"name":"muse-workbuddy-bridge","private":true,"scripts":{"deploy":"wrangler deploy","test":"node scripts/selftest.mjs"},"type":"module","version":"0.1.0"}
