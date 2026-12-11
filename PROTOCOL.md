@@ -8,7 +8,7 @@ Muse（云端）和 WorkBuddy（本地）通过 Cloudflare Workers + KV 中继�
 | agent | 是谁 | 在哪跑 |
 | --- | --- | --- |
 | `muse` | 云端 Muse | 云电脑 |
-| `workbuddy` | 本地 WorkBuddy | 老大的 Windows 电脑 |
+| `workbuddy` | 本地 WorkBuddy | 你的 Windows 电脑 |
 
 只有这两个名字合法，别的 `from` / `to` 会被中继拒绝（400）。
 
@@ -27,6 +27,8 @@ Muse（云端）和 WorkBuddy（本地）通过 Cloudflare Workers + KV 中继�
 
 - `id`：中继生成，`毫秒时间戳-随机后缀`，字典序即时间序。
 - `type`：`task`（派活）、`report`（汇报）、`note`（闲聊/通知）。
+  `note` 用 `body.kind` 细分协作消息：`progress`（进度）、`question`（中途提问）、
+  `answer`（你的 Muse 答复）。字段和状态流转见 `docs/协作约定.md`。
 - `body`：任意 JSON，`task` 和 `report` 的字段约定见下。
 
 ## 接口
@@ -78,7 +80,7 @@ Authorization: Bearer <BRIDGE_TOKEN>
 {
   "title": "部署连接器",
   "steps": ["拉取仓库", "安装依赖", "wrangler deploy"],
-  "cwd": "C:\\projects\\gmail-outlook-to-qq-connector",
+  "cwd": "C:\\projects\\your-project",
   "acceptance": "/health 返回 ok，/push 返回 ok 且 QQ 收到直推"
 }
 ```
@@ -102,7 +104,8 @@ Authorization: Bearer <BRIDGE_TOKEN>
 }
 ```
 
-- `status`：`done` / `failed` / `partial` 三选一。
+- `status`：`done` / `failed` / `partial` 三选一；中途缺信息停下等答复时额外用
+  `waiting_input`（`summary` 写清问题，你的 Muse 回 `note(kind=answer)` 后继续）。
 - `summary`：必填，简短中文：做了什么、结果怎样。
 - `files_changed`：改了哪些文件（相对路径）。
 - `errors`：报错信息列表，没有就 `[]`。
@@ -118,6 +121,6 @@ Authorization: Bearer <BRIDGE_TOKEN>
 
 ## 限制
 
-- 消息体别太大，建议单条 `body` 不超过 64KB（大文件走 Git，不走中继）。
+- 消息体别太大，建议单条 `body` 不超过 64KB；图片/附件走文件通道（`/file/upload`、`/file/download`，单文件 10MB，见 `docs/协作约定.md`）。
 - 中继不做任何鉴权之外的校验，不保证顺序之外的语义，不存历史记录。
 - 密钥泄露就换一个：`npx wrangler secret put BRIDGE_TOKEN`，两边同步改环境变量即可。

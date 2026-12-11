@@ -78,7 +78,7 @@ async function main() {
   const task = {
     title: "部署连接器",
     steps: ["拉取仓库", "安装依赖", "wrangler deploy"],
-    cwd: "C:\\projects\\gmail-outlook-to-qq-connector",
+    cwd: "C:\\projects\\your-project",
     acceptance: "/health 返回 ok，/push 返回 ok 且 QQ 收到直推",
   };
   r = await call(req("POST", "/send", { from: "muse", to: "workbuddy", type: "task", body: task }));

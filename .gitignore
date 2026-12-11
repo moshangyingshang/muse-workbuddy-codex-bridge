@@ -1,4 +1,11 @@
 node_modules/
 .wrangler/
 .dev.vars
+.env
+.env.*
+*.log
 bridge.log
+.poll.lock
+.bridge-state.json
+*.bak
+*.bak-*

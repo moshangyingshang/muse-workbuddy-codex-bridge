@@ -7,11 +7,14 @@
 //   POST /send   {from, to, type, body}  发一条消息
 //   GET  /poll?agent=<name>&since=<id>   拉取发给自己的新消息
 //   POST /ack    {agent, ids:[...]}      确认已读（已确认的消息会被删除）
+//   POST /file/upload                    文件二进制上传（X-Filename 头带 URL 编码文件名）
+//   GET  /file/download?id=<file_id>     下载文件二进制，响应头带文件名
 
 const AGENTS = ["muse", "workbuddy"];
 const TYPES = ["task", "report", "note"];
 const TTL_SECONDS = 7 * 24 * 3600; // 7 天过期
 const MAX_PER_INBOX = 100;
+const MAX_FILE_BYTES = 10 * 1024 * 1024; // 单文件 10MB 上限
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -42,6 +45,19 @@ function msgKey(to, id) {
   return `msg:${to}:${id}`;
 }
 
+function fileKey(id) {
+  return `file:${id}`;
+}
+
+function fileMetaKey(id) {
+  return `file:meta:${id}`;
+}
+
+// Content-Disposition 里的 ASCII 兜底名：非 ASCII / 引号 / 反斜杠都换成下划线
+function asciiFilename(name) {
+  return name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_") || "file";
+}
+
 // 超过 100 条时删掉最旧的（key 字典序排列，最旧的在前）
 async function trimInbox(env, to) {
   const listed = await env.BRIDGE_KV.list({ prefix: `msg:${to}:` });
@@ -67,6 +83,73 @@ export default {
 
     const auth = checkAuth(request, env);
     if (!auth.ok) return json({ ok: false, error: auth.error }, auth.status);
+
+    // 文件通道：请求体是原始二进制，文件名走 X-Filename（URL 编码）。
+    // KV 里存两份：file:<id> 放字节，file:meta:<id> 放文件名/类型/大小，都 7 天过期。
+    if (request.method === "POST" && path === "/file/upload") {
+      const rawName = (request.headers.get("x-filename") || "").trim();
+      if (!rawName) {
+        return json({ ok: false, error: "X-Filename header is required" }, 400);
+      }
+      let filename = rawName;
+      try {
+        filename = decodeURIComponent(rawName);
+      } catch {
+        // 非法 URL 编码就按原样用
+      }
+      const declared = Number(request.headers.get("content-length") || 0);
+      if (declared > MAX_FILE_BYTES) {
+        return json({ ok: false, error: "file too large: max 10MB" }, 413);
+      }
+      const bytes = await request.arrayBuffer();
+      if (bytes.byteLength > MAX_FILE_BYTES) {
+        return json({ ok: false, error: "file too large: max 10MB" }, 413);
+      }
+      if (bytes.byteLength === 0) {
+        return json({ ok: false, error: "empty file" }, 400);
+      }
+      const id = newId();
+      const meta = {
+        file_id: id,
+        filename,
+        content_type: request.headers.get("content-type") || "application/octet-stream",
+        size: bytes.byteLength,
+        ts: new Date().toISOString(),
+      };
+      await env.BRIDGE_KV.put(fileKey(id), bytes, { expirationTtl: TTL_SECONDS });
+      await env.BRIDGE_KV.put(fileMetaKey(id), JSON.stringify(meta), {
+        expirationTtl: TTL_SECONDS,
+      });
+      return json({ ok: true, file_id: id, filename, size: bytes.byteLength });
+    }
+
+    if (request.method === "GET" && path === "/file/download") {
+      const id = url.searchParams.get("id") || "";
+      if (!id) return json({ ok: false, error: "id is required" }, 400);
+      const metaRaw = await env.BRIDGE_KV.get(fileMetaKey(id));
+      const bytes = await env.BRIDGE_KV.get(fileKey(id), "arrayBuffer");
+      if (!metaRaw || !bytes) {
+        return json({ ok: false, error: "file not found" }, 404);
+      }
+      let meta;
+      try {
+        meta = JSON.parse(metaRaw);
+      } catch {
+        return json({ ok: false, error: "file metadata corrupted" }, 500);
+      }
+      const filename = meta.filename || "file";
+      const encoded = encodeURIComponent(filename);
+      return new Response(bytes, {
+        status: 200,
+        headers: {
+          "content-type": meta.content_type || "application/octet-stream",
+          "content-length": String(bytes.byteLength),
+          "x-filename": encoded,
+          "content-disposition": `attachment; filename="${asciiFilename(filename)}"; filename*=UTF-8''${encoded}`,
+          "cache-control": "private, max-age=0",
+        },
+      });
+    }
 
     if (request.method === "POST" && path === "/send") {
       let data;
