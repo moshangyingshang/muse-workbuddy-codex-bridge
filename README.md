@@ -35,7 +35,7 @@ Muse（云端） ──HTTPS──> 中继 Worker（Cloudflare，免费版） <�
 
 1. 准备：Cloudflare 账号（免费版够用）、电脑上装好 Node.js、WorkBuddy（codebuddy CLI 已登录）；Codex 可选，装了就能派建模等专活。
 2. 部署中继：`wrangler.toml` 里把 KV id 换成你自己的，`wrangler deploy`，再用 `wrangler secret put BRIDGE_TOKEN` 设置一个你自己生成的随机密钥。
-3. 配置电脑端：把中继地址和密钥写进轮询脚本的配置（环境变量），双击启动脚本，看到轮询窗口跑起来即可。
+3. 配置电脑端：把中继地址和密钥写进轮询脚本的配置（环境变量），双击启动脚本，看到轮询窗口跑起来即可。想要桌面图标，仓库自带 `assets/bridge.ico`（多尺寸，原图 `assets/bridge-icon.png`），把启动快捷方式的图标指过去即可。
 4. 验证：让 Muse 派一个小任务，看桌面日志和进度汇报是否正常。
 
 电脑需要保持开机并能连上中继（国内直连 workers.dev 可能不稳定，必要时开代理）。
