@@ -27,7 +27,7 @@ Muse（云端）和 WorkBuddy（本地）通过 Cloudflare Workers + KV 中继�
 
 - `id`：中继生成，`毫秒时间戳-随机后缀`，字典序即时间序。
 - `type`：`task`（派活）、`report`（汇报）、`note`（闲聊/通知）。
-  `note` 用 `body.kind` 细分协作消息：`progress`（进度）、`question`（中途提问）、
+  `note` 用 `body.kind` 细分协作消息：`progress`（进度，只在关键节点发）、`question`（中途提问）、
   `answer`（你的 Muse 答复）。字段和状态流转见 `docs/协作约定.md`。
 - `body`：任意 JSON，`task` 和 `report` 的字段约定见下。
 
@@ -113,7 +113,9 @@ Authorization: Bearer <BRIDGE_TOKEN>
 
 ## 轮询与去重
 
-- WorkBuddy 每 1 分钟 `poll` 一次（`scripts/workbuddy-poll.mjs` 默认就是 1 分钟）。
+- WorkBuddy 自适应轮询（`scripts/workbuddy-poll.mjs`）：有任务活动时每 1 分钟 `poll` 一次；
+  连续空闲超过 10 分钟自动拉长到 5 分钟一次；取到新任务/消息立即恢复 1 分钟。
+  可用 `WB_POLL_MS` / `WB_IDLE_AFTER_MS` / `WB_IDLE_POLL_MS` 调整，改完需重启轮询进程。
 - Muse 查 report 时按需 `poll`，不用常驻轮询。
 - 去重靠两点：`id` 全局唯一；`ack` 后消息删除。
 - 语义是**至少一次投递**：如果 `ack` 没发出去（断网、崩了），下次 `poll` 会把同一条再推一遍。收到方按 `id` 去重，执行方对同一个 `task_id` 只执行一次，重复的直接 `ack` 掉。

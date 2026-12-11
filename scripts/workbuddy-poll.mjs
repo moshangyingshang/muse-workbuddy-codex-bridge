@@ -1,18 +1,26 @@
 #!/usr/bin/env node
-// WorkBuddy 本地侧轮询脚本：每分钟 poll 一次中继，拿到 task 就调 codebuddy / Codex 执行，
-// 执行完把 report 发回中继。任务绝不静默丢失：失败也发 report、也写日志。
+// WorkBuddy 本地侧轮询脚本：自适应 poll 中继（活跃 1 分钟、空闲 5 分钟），
+// 拿到 task 就调 codebuddy / Codex 执行，执行完把 report 发回中继。
+// 任务绝不静默丢失：失败也发 report、也写日志。
+//
+// 省电逻辑：刚有消息/任务活动时按基础间隔（默认 1 分钟）轮询；连续空闲超过
+// 10 分钟后拉长到 5 分钟一次；一旦取到新消息或任务，立即恢复 1 分钟。
+// 当前生效间隔会写进桌面日志，你一眼能看到。
 //
 // 协作逻辑 v1（对 workbuddy 和 codex 一视同仁）：
 //   - 接单即回 note(kind=progress, status=working)，让你的 Muse 知道活被接了；
 //   - 每单开始先清空桌面日志 桥任务日志.txt，写标题/执行方/开始时间，之后逐步追加；
-//   - 执行方每完成一步用 scripts/bridge-note.mjs 发 note(kind=progress) 并写日志；
+//   - 执行方只在关键节点（接单、每完成一个大步、卡住提问、完成）用
+//     scripts/bridge-note.mjs 发 note(kind=progress) 并写日志，小步骤合并，减少 KV 写入；
 //   - 缺信息时执行方发 note(kind=question) 并结束本轮，report 标 status=waiting_input；
 //   - 你的 Muse 回 note(kind=answer, task_id=...) 后重新调起同一执行方继续，等待期间不重复执行。
 //
 // 环境变量（只读这两个，外加可选项）：
 //   BRIDGE_URL      中继 Worker 地址，例如 https://muse-workbuddy-bridge.<你的子域名>.workers.dev
 //   BRIDGE_TOKEN    共享密钥（和 Worker 上设的 BRIDGE_TOKEN 相同）
-//   WB_POLL_MS      轮询间隔毫秒，默认 60000（1 分钟）
+//   WB_POLL_MS      活跃轮询间隔毫秒，默认 60000（1 分钟）
+//   WB_IDLE_POLL_MS 空闲轮询间隔毫秒，默认 300000（5 分钟）
+//   WB_IDLE_AFTER_MS 连续空闲多久后拉长间隔，默认 600000（10 分钟）
 //   WB_TIMEOUT_MS   单个任务超时毫秒，默认 600000（10 分钟）
 //   WB_LOG          轮询自身日志文件路径，默认 ./bridge.log
 //   WB_MODEL        覆盖 codebuddy 模型
@@ -38,6 +46,11 @@ import {
 const BRIDGE_URL = process.env.BRIDGE_URL || "";
 const BRIDGE_TOKEN = process.env.BRIDGE_TOKEN || "";
 const POLL_INTERVAL_MS = Number(process.env.WB_POLL_MS || 60_000);
+const IDLE_POLL_MS = Math.max(
+  POLL_INTERVAL_MS,
+  Number(process.env.WB_IDLE_POLL_MS || 300_000),
+);
+const IDLE_AFTER_MS = Number(process.env.WB_IDLE_AFTER_MS || 600_000);
 const TIMEOUT_MS = Number(process.env.WB_TIMEOUT_MS || 600_000);
 const LOG_FILE = process.env.WB_LOG || "./bridge.log";
 // 账号默认模型可能是坏的（实测 hy4-preview 报 service info not found），
@@ -163,6 +176,40 @@ function resolveCodebuddyArgv() {
 
 const CB = resolveCodebuddyArgv();
 const HANDLED = new Set(); // 已处理过的 task id，防止 ack 延迟导致重复执行
+
+// ---- 自适应轮询 ----
+// 只有“取到消息”或“任务处理完”才算活动；poll 失败不算活动，避免网络抖动
+// 反复重置空闲计时。间隔变化写 bridge.log 和桌面日志，桌面能直接看到当前值。
+let lastActivityAt = Date.now();
+let currentInterval = POLL_INTERVAL_MS;
+
+function formatInterval(ms) {
+  if (ms < 60_000) return `${Number((ms / 1000).toFixed(1))} 秒`;
+  return `${Math.round(ms / 60_000)} 分钟`;
+}
+
+function formatIdle(ms) {
+  return ms < 60_000 ? `${Number((ms / 1000).toFixed(1))} 秒` : `${Math.round(ms / 60_000)} 分钟`;
+}
+
+function syncInterval(activeReason = "") {
+  const idleFor = Date.now() - lastActivityAt;
+  const target = idleFor >= IDLE_AFTER_MS ? IDLE_POLL_MS : POLL_INTERVAL_MS;
+  if (target === currentInterval) return currentInterval;
+  currentInterval = target;
+  const reason =
+    target === IDLE_POLL_MS
+      ? `已连续空闲 ${formatIdle(idleFor)}，拉长间隔省 KV`
+      : activeReason || "有任务活动，恢复快轮询";
+  const line = `轮询间隔：${formatInterval(target)}（${reason}）`;
+  log(line);
+  appendDesktopLog(line);
+  return currentInterval;
+}
+
+function noteActivity() {
+  lastActivityAt = Date.now();
+}
 
 // agent=codex 的任务交给你电脑上的 Codex CLI（DeepSeek 后端）。
 // 原厂启动器 ~/.codex-cli/codex.cmd 自己会找最新的 codex.exe、把 CODEX_HOME 指到
@@ -300,7 +347,8 @@ function collabInstructions(taskId, who) {
   return [
     "协作约定（必须遵守）：",
     `- 任务号：${taskId}；执行方：${who}。`,
-    "- 每完成一步，立刻运行一次下面的汇报工具，把一句话进展发回你的 Muse，同时它会写桌面日志：",
+    "- 进度只在关键节点汇报，不要逐步刷屏：接单、每完成一个大步、卡住提问、最终完成各报一次；小步骤合并成一条，减少 KV 写入。",
+    "- 汇报时运行下面的工具，把一句话进展发回你的 Muse，同时它会写桌面日志：",
     `    "${node}" "${tool}" --task ${taskId} --agent ${who} --kind progress --text "这一步做了什么"`,
     `  桌面日志文件：${logPath}（每单开始时已由轮询脚本清空重写，你只需追加，不要自己清空）。`,
     "- 需要给你的 Muse 看图片/文件时：先用文件通道上传，把返回的 file_id 写进 report：",
@@ -440,6 +488,7 @@ async function handleTask(msg) {
 
   // 新任务：清空重写桌面日志，让你一眼看到这一单。
   resetDesktopLog({ title, agent: who, taskId: msg.id });
+  appendDesktopLog(`轮询间隔：${formatInterval(currentInterval)}（有任务，保持快轮询，空闲 ${formatInterval(IDLE_AFTER_MS)}后自动拉长）`);
   appendDesktopLog(`轮询脚本已接单，开始执行（${who}）`);
   updateState((s) => {
     delete s.progress[msg.id];
@@ -589,6 +638,11 @@ async function tick() {
   try {
     const data = await api("/poll?agent=workbuddy");
     const messages = data.messages || [];
+    if (messages.length) {
+      // 取到任何消息都算活动：空闲期一有活就立刻恢复快轮询。
+      noteActivity();
+      syncInterval("收到新消息，恢复快轮询");
+    }
     for (const msg of messages) {
       if (msg.type !== "task") {
         const body = msg.body || {};
@@ -601,6 +655,7 @@ async function tick() {
             } catch (e) {
               log(`任务 ${body.task_id} 恢复执行异常：${e.message}`);
             }
+            noteActivity();
           } else {
             log(`收到答复 ${body.task_id}，但没有待恢复任务，直接确认`);
           }
@@ -642,6 +697,8 @@ async function tick() {
           continue;
         }
       }
+      // 任务处理完也算活动，空闲计时从这里重新开始。
+      noteActivity();
       await api("/ack", { method: "POST", body: { agent: "workbuddy", ids: [msg.id] } });
     }
   } catch (e) {
@@ -654,6 +711,16 @@ if (!BRIDGE_URL || !BRIDGE_TOKEN) {
   process.exit(1);
 }
 
-log(`workbuddy-poll 启动，开始轮询中继（桌面日志：${DESKTOP_LOG}，北京时间 ${beijingTime()}）`);
-await tick();
-setInterval(tick, POLL_INTERVAL_MS);
+log(
+  `workbuddy-poll 启动，活跃轮询 ${formatInterval(POLL_INTERVAL_MS)}、连续空闲 ${formatInterval(IDLE_AFTER_MS)} 后拉长到 ${formatInterval(IDLE_POLL_MS)}（桌面日志：${DESKTOP_LOG}，北京时间 ${beijingTime()}）`,
+);
+appendDesktopLog(
+  `轮询间隔：${formatInterval(currentInterval)}（启动；连续空闲 ${formatInterval(IDLE_AFTER_MS)} 后自动拉长到 ${formatInterval(IDLE_POLL_MS)}）`,
+);
+
+async function pollLoop() {
+  await tick();
+  syncInterval();
+  setTimeout(pollLoop, currentInterval);
+}
+await pollLoop();
