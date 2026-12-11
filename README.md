@@ -1,8 +1,8 @@
-# muse-workbuddy-bridge
+# muse-workbuddy-codex-bridge
 
 > **一句话安装**：把下面这句话发给你的 Muse，它会照着本仓库的 `AGENTS.md` 帮你装好：
 >
-> 「帮我安装这个桥：https://github.com/moshangyingshang/muse-workbuddy-bridge ，按仓库里的 AGENTS.md 一步步来，缺什么凭证就停下来问我。」
+> 「帮我安装这个桥：https://github.com/moshangyingshang/muse-workbuddy-codex-bridge ，按仓库里的 AGENTS.md 一步步来，缺什么凭证就停下来问我。」
 
 让云端的 Muse 和你电脑上的 WorkBuddy / Codex 真正协作起来：Muse 规划拆活、验收结果，WorkBuddy 和 Codex 在你的电脑上执行，中间不需要你传话。
 
